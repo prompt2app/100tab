@@ -910,12 +910,26 @@ final class DockPreview {
         dlog("dock hover \(app.localizedName ?? "") rect=\(hoveredRect)")
         guard Settings.dockPreview, !Switcher.shared.active else { return }
         if app == shownApp && panel.isVisible { shownIconRect = hoveredRect; return }
+        scheduleShow(app)
+    }
+
+    /// 已经弹出预览时，鼠标往面板移动可能斜着扫过旁边的图标：要在新图标上停稳 0.3 秒才换，扫过去的不换
+    private func scheduleShow(_ app: NSRunningApplication) {
+        let switching = panel.isVisible
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.hoveredApp == app else { return }
+            guard let self else { return }
+            self.pendingShow = nil
+            guard self.hoveredApp == app else { return }
+            if switching && !self.mouseRestsOnHoveredIcon() { return } // checkMouse 会在鼠标回到图标上时再排
             self.show(app, iconRect: self.hoveredRect)
         }
         pendingShow = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + (panel.isVisible ? 0 : 0.1), execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (switching ? 0.3 : 0.1), execute: work)
+    }
+
+    private func mouseRestsOnHoveredIcon() -> Bool {
+        let m = NSEvent.mouseLocation
+        return !panel.frame.insetBy(dx: -4, dy: -4).contains(m) && hoveredRect.insetBy(dx: -2, dy: -2).contains(m)
     }
 
     private func iconRect(_ el: AXUIElement) -> NSRect {
@@ -972,7 +986,11 @@ final class DockPreview {
         guard panel.isVisible else { return }
         let m = NSEvent.mouseLocation
         if panel.frame.insetBy(dx: -4, dy: -4).contains(m) { return }
-        if let h = hoveredApp, h != shownApp { return } // 已经换到别的图标，selectionChanged 会切换内容
+        if let h = hoveredApp, h != shownApp {
+            // 停在别的图标上：之前扫过时没换，鼠标回来停住了就补排一次
+            if pendingShow == nil && Settings.dockPreview && !Switcher.shared.active && mouseRestsOnHoveredIcon() { scheduleShow(h) }
+            return
+        }
         if NSUnionRect(panel.frame, shownIconRect).contains(m) && hoveredApp != nil { return }
         if NSUnionRect(panel.frame, shownIconRect).contains(m) && shownIconRect.insetBy(dx: -2, dy: -2).union(corridor()).contains(m) { return }
         hide()
