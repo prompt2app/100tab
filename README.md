@@ -23,6 +23,26 @@ Mac 自带的 Cmd + Tab 只能按应用切换，同一个应用开了好几个�
 > <br/>
 > Generated online with **[Prompt2App](https://prompt2app.dev)** — describe the app you want in one sentence and AI builds it.
 
+## 与 DockDoor 对比
+
+100tab 参考了开源项目 [DockDoor](https://github.com/ejbills/DockDoor) 的使用方式，代码完全重新写，只保留最常用的功能。
+
+| | 100tab 百切 | DockDoor |
+|---|---|---|
+| 价格 / 许可证 | 免费，MIT | 免费，GPL-3.0（另有付费的 Pro 版） |
+| 安装包大小 | 不到 1 MB | 约 21 MB（1.42.5 版 dmg） |
+| 代码量 | 1 个 Swift 文件，约 1600 行 | 200 多个 Swift 文件，4 万多行 |
+| 设置项 | 18 项，分 6 页 | 200 多项 |
+| 按窗口切换，带缩略图 | ✅ | ✅ |
+| Dock 悬停预览 | ✅ | ✅ |
+| 关窗口、退出应用、最小化、隐藏 | ✅ | ✅ |
+| 窗口排列、最大化、全屏 | 不做 | ✅ |
+| 手势、媒体控制、日历等小工具 | 不做 | ✅ |
+| 外观样式 | 毛玻璃，深色 / 浅色 | 液态玻璃等多种样式和配色 |
+| 自动更新 | 暂无 | ✅ |
+
+想要功能全、能细调每个细节，选 DockDoor；只想要稳定的窗口切换和 Dock 预览，设置少、体积小，选 100tab。
+
 ## 下载
 
 安装包整理中，暂时可以自己编译（见下方「自己编译」）。

@@ -21,6 +21,26 @@ The built-in Cmd + Tab switches between apps, not windows. With several IntelliJ
 
 > ✨ Generated online with **[Prompt2App](https://prompt2app.dev)** — describe the app you want in one sentence and AI builds the whole project and packages it. Want something similar? [Generate one →](https://prompt2app.dev/create)
 
+## 100tab vs DockDoor
+
+100tab borrows the interaction model of the open-source [DockDoor](https://github.com/ejbills/DockDoor), rewritten from scratch with only the most-used features.
+
+| | 100tab | DockDoor |
+|---|---|---|
+| Price / license | Free, MIT | Free, GPL-3.0 (paid Pro edition also available) |
+| Download size | Under 1 MB | About 21 MB (1.42.5 dmg) |
+| Code size | 1 Swift file, ~1,600 lines | 200+ Swift files, 40,000+ lines |
+| Settings | 18, on 6 tabs | 200+ |
+| Switch by window with thumbnails | ✅ | ✅ |
+| Dock hover previews | ✅ | ✅ |
+| Close, quit, minimize, hide | ✅ | ✅ |
+| Window tiling, maximize, full screen | Not included | ✅ |
+| Gestures, media controls, calendar widgets | Not included | ✅ |
+| Styles | Frosted glass, dark / light | Liquid glass and many styles and colors |
+| Auto update | Not yet | ✅ |
+
+Pick DockDoor if you want every feature and fine-grained control; pick 100tab if you just want reliable window switching and Dock previews with few settings and a tiny footprint.
+
 ## Download
 
 Installers are on the way. For now you can build it yourself (see "Build from source" below).
