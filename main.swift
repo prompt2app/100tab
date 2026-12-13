@@ -359,6 +359,7 @@ final class Thumbnails {
     private var cache: [CGWindowID: NSImage] = [:]
 
     func cached(_ wid: CGWindowID) -> NSImage? { cache[wid] }
+    func put(_ wid: CGWindowID, _ img: NSImage) { cache[wid] = img }
 
     func load(_ items: [WindowItem], onUpdate: @escaping @MainActor () -> Void) {
         _ = Settings.previewSize
@@ -1565,6 +1566,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func sendFeedback() { P2AFeedback.open(app: "100tab", version: appVersion, lang: uiLang) }
 }
 
+// MARK: - 官网截图
+// TAB100_DEMO=<spec.json> 100tab：按 spec 里的演示数据画切换面板和 Dock 预览存成 PNG，不读取真实窗口
+// spec: {"out": 目录, "switcher": [条目], "dock": {"bundle": id, "items": [条目]}}
+// 条目: {"bundle": 运行中应用的 bundle id, "title": 标题, "thumb": 图片路径, "min": bool, "hidden": bool}
+@MainActor func renderDemoShots(_ specPath: String) {
+    guard let data = FileManager.default.contents(atPath: specPath),
+          let spec = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let out = spec["out"] as? String else { print("spec 读不到"); exit(1) }
+    let running = NSWorkspace.shared.runningApplications
+    func app(_ id: String) -> NSRunningApplication { running.first { $0.bundleIdentifier == id } ?? .current }
+    var wid: CGWindowID = 0
+    func items(_ arr: [[String: Any]]) -> [WindowItem] {
+        arr.map { d in
+            wid += 1
+            let a = app(d["bundle"] as? String ?? "")
+            if let t = d["thumb"] as? String, let img = NSImage(contentsOfFile: t) { Thumbnails.shared.put(wid, img) }
+            return WindowItem(wid: wid, app: a, title: d["title"] as? String ?? "", ax: AXUIElementCreateApplication(a.processIdentifier),
+                              minimized: d["min"] as? Bool ?? false, hidden: d["hidden"] as? Bool ?? false, otherSpace: false)
+        }
+    }
+    func save(_ v: SwitcherView, _ name: String) {
+        let size = v.layoutFor(screen: NSRect(x: 0, y: 0, width: 1440, height: 900))
+        v.frame = NSRect(origin: .zero, size: size)
+        v.appearance = NSAppearance(named: .darkAqua)
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
+                                   bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                   colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        rep.size = size
+        NSAppearance(named: .darkAqua)!.performAsCurrentDrawingAppearance { v.cacheDisplay(in: v.bounds, to: rep) }
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(out)/\(name).png"))
+        print("\(name).png \(Int(size.width))x\(Int(size.height))")
+    }
+    let sw = SwitcherView(); sw.items = items(spec["switcher"] as? [[String: Any]] ?? []); sw.selected = 1
+    save(sw, "switcher")
+    if let dock = spec["dock"] as? [String: Any] {
+        let dv = SwitcherView(); dv.header = app(dock["bundle"] as? String ?? ""); dv.items = items(dock["items"] as? [[String: Any]] ?? [])
+        dv.selected = 1
+        save(dv, "dock")
+    }
+    for id in spec["icons"] as? [String] ?? [] {   // Dock 栏用的应用图标
+        let img = app(id).icon ?? NSImage()
+        img.size = NSSize(width: 128, height: 128)
+        if let t = img.tiffRepresentation, let r = NSBitmapImageRep(data: t) {
+            try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(out)/icon-\(id).png"))
+        }
+    }
+    exit(0)
+}
+
 Settings.registerDefaults()
 // 调试：100tab --list 打印当前抓到的窗口列表
 if CommandLine.arguments.contains("--list") {
@@ -1580,6 +1630,7 @@ if CommandLine.arguments.contains("--list") {
 }
 
 Settings.registerDefaults()
+if let spec = ProcessInfo.processInfo.environment["TAB100_DEMO"] { MainActor.assumeIsolated { renderDemoShots(spec) } }
 
 MainActor.assumeIsolated {
     let app = NSApplication.shared
