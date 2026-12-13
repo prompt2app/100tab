@@ -478,6 +478,11 @@ final class SwitcherView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let para = NSMutableParagraphStyle(); para.lineBreakMode = .byTruncatingTail
+        // 窗口标题放不下时截中间：「jeecgboot-framewo…port-git2025」，同前缀的项目也分得清
+        let midPara = NSMutableParagraphStyle(); midPara.lineBreakMode = .byTruncatingMiddle
+        // 同一个应用有多个窗口时卡片上不重复写应用名（图标已经说明是哪个应用），标题占满整行
+        var perApp: [pid_t: Int] = [:]
+        for it in items { perApp[it.app.processIdentifier, default: 0] += 1 }
         let radius: CGFloat = Settings.roundedCorners ? 12 : 3
         let dimOthers = Settings.unselectedOpacity
         // 按面板实际主题直接定颜色（系统动态色在面板里有时解析错，深色下标题会看不见）
@@ -512,14 +517,15 @@ final class SwitcherView: NSView {
             ]
             let titleAttrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: max(10, 11.5 * k)),
-                .foregroundColor: fg.withAlphaComponent(0.6 * alpha), .paragraphStyle: para,
+                .foregroundColor: fg.withAlphaComponent(0.6 * alpha), .paragraphStyle: midPara,
             ]
             let iconSide = header == nil ? 18 * k : 0
             let iconRect = NSRect(x: cell.minX + inner, y: cell.minY + inner + (barH - 18 * k) / 2, width: iconSide, height: 18 * k)
             if header == nil {
                 it.app.icon?.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: alpha, respectFlipped: true, hints: nil)
             }
-            let name = header == nil ? (it.app.localizedName ?? "") : ""
+            let soleWindow = perApp[it.app.processIdentifier, default: 0] <= 1
+            let name = header == nil && (soleWindow || it.title.isEmpty) ? (it.app.localizedName ?? "") : ""
             var title = it.title == name ? "" : it.title
             let status: String? = it.minimized ? tr("最小化", "Minimized", "最小化") : it.hidden ? tr("隐藏", "Hidden", "非表示") : nil
             let pillAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: max(9.5, 10.5 * k), weight: .medium),
@@ -533,8 +539,8 @@ final class SwitcherView: NSView {
             (name as NSString).draw(with: NSRect(x: textX, y: textY, width: nameW, height: 18 * k),
                                     options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: nameAttrs)
             if !title.isEmpty {
-                // Dock 预览只有窗口标题，用正文颜色
-                let attrs = header == nil ? titleAttrs : nameAttrs.merging([.font: NSFont.systemFont(ofSize: max(10.5, 12 * k), weight: .medium)]) { $1 }
+                // 没写应用名时（Dock 预览、同应用多窗口）标题就是主文字，用正文颜色
+                let attrs = !name.isEmpty ? titleAttrs : nameAttrs.merging([.font: NSFont.systemFont(ofSize: max(10.5, 12 * k), weight: .medium), .paragraphStyle: midPara]) { $1 }
                 (title as NSString).draw(with: NSRect(x: textX + nameW + 6, y: textY + 1, width: textW - nameW - 6, height: 18 * k),
                                          options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs)
             }
