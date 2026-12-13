@@ -2,7 +2,7 @@
 
 <h1 align="center">100tab</h1>
 
-<p align="center">A free, open-source window switcher for Mac: Option + Tab through individual windows with live thumbnails, and preview an app's windows by hovering its Dock icon</p>
+<p align="center">A lightweight, free, open-source window switcher for Mac: Option + Tab through individual windows with live thumbnails, and preview an app's windows by hovering its Dock icon</p>
 
 <p align="center"><a href="https://github.com/prompt2app/100tab">GitHub</a> · <a href="https://gitee.com/prompt2app/100tab">Gitee</a></p>
 
@@ -10,7 +10,9 @@
 
 ---
 
-The built-in Cmd + Tab switches between apps, not windows. With several IntelliJ projects or Chrome windows open you still have to hunt for the right one, and the Dock doesn't show what windows an app has. 100tab lists every window on its own, with a thumbnail, so you can find the one you want at a glance.
+The built-in Cmd + Tab switches between apps, not windows. With several IntelliJ projects or Chrome windows open you still have to hunt for the right one, and the Dock doesn't show what windows an app has.
+
+Tools like DockDoor solve this, but they do too much and feel heavy: 200+ settings, gestures, media controls, calendar widgets and window tiling all bundled together in a 20+ MB download, while most people only use window switching and Dock previews every day. 100tab does just those two things: every window on its own card with a thumbnail, so you find the right one at a glance — with 18 settings and a download under 1 MB.
 
 - **Switch by window**: every window gets its own card with a thumbnail, app icon and title
 - **Option + Tab / Ctrl + Tab**: hold the modifier and press Tab to pick, release to switch. A quick tap jumps back and forth between your two most recent windows

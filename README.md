@@ -2,7 +2,7 @@
 
 <h1 align="center">100tab 百切</h1>
 
-<p align="center">免费开源的 Mac 窗口切换工具：Option + Tab 按窗口切换、每个窗口带缩略图，鼠标停在 Dock 图标上就能预览窗口</p>
+<p align="center">轻量、免费开源的 Mac 窗口切换工具：Option + Tab 按窗口切换、每个窗口带缩略图，鼠标停在 Dock 图标上就能预览窗口</p>
 
 <p align="center"><a href="https://github.com/prompt2app/100tab">GitHub</a> · <a href="https://gitee.com/prompt2app/100tab">Gitee</a></p>
 
@@ -10,7 +10,9 @@
 
 ---
 
-Mac 自带的 Cmd + Tab 只能按应用切换，同一个应用开了好几个窗口（几个 IDEA 项目、几个 Chrome 窗口）就得再去找；Dock 图标也看不到里面有哪些窗口。100tab 把每个窗口单独列出来，带缩略图，一眼就能找到要的那个。
+Mac 自带的 Cmd + Tab 只能按应用切换，同一个应用开了好几个窗口（几个 IDEA 项目、几个 Chrome 窗口）就得再去找；Dock 图标也看不到里面有哪些窗口。
+
+DockDoor 这类工具能解决，但功能太多、太重：设置有 200 多项，手势、媒体控制、日历小工具、窗口排列全塞在一起，安装包 20 多 MB，而大多数人每天只用得到窗口切换和 Dock 预览。100tab 只做这两件事：每个窗口单独列出来、带缩略图，一眼就能找到要的那个；设置只有 18 项，安装包不到 1 MB。
 
 - **按窗口切换**：每个窗口单独一张卡片，带缩略图、应用图标和窗口标题，不再是一个应用一个图标
 - **Option + Tab / Ctrl + Tab**：按住修饰键连按 Tab 选择，松开就切过去；只按一下再松开，就在最近两个窗口间来回切
