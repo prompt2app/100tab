@@ -47,7 +47,9 @@ DockDoor 这类工具能解决，但功能太多、太重：设置有 200 多项
 
 ## 下载
 
-安装包整理中，暂时可以自己编译（见下方「自己编译」）。
+**[官网下载](https://prompt2app.dev/apps/100tab/)** · [GitHub Releases](https://github.com/prompt2app/100tab/releases/latest) · [Gitee 发行版](https://gitee.com/prompt2app/100tab/releases)
+
+下载 zip 解压，把 100tab 拖进「应用程序」后打开。已签名并通过苹果公证，双击直接打开。
 
 - 支持 macOS 14 及以上，Apple 芯片和 Intel 都能用
 - 第一次打开按提示开两个权限（系统设置 → 隐私与安全性）：

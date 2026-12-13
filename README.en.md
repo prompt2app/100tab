@@ -45,7 +45,9 @@ Pick DockDoor if you want every feature and fine-grained control; pick 100tab if
 
 ## Download
 
-Installers are on the way. For now you can build it yourself (see "Build from source" below).
+**[Download from the website](https://prompt2app.dev/en/apps/100tab/)** · [GitHub Releases](https://github.com/prompt2app/100tab/releases/latest)
+
+Unzip and drag 100tab into Applications. Signed and notarized by Apple, so it opens with a double-click.
 
 - macOS 14 or later, Apple silicon and Intel
 - On first launch, grant two permissions (System Settings → Privacy & Security):

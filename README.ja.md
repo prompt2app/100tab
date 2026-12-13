@@ -45,7 +45,9 @@ DockDoor のようなツールで解決できますが、機能が多すぎて�
 
 ## ダウンロード
 
-インストーラーは準備中です。今はソースからビルドできます（下の「ソースからビルド」）。
+**[公式サイトからダウンロード](https://prompt2app.dev/ja/apps/100tab/)** · [GitHub Releases](https://github.com/prompt2app/100tab/releases/latest)
+
+zip を展開し、100tab を「アプリケーション」にドラッグします。Apple の署名・公証済みなので、ダブルクリックで開けます。
 
 - macOS 14 以降、Apple シリコン・Intel 両対応
 - 初回起動時に 2 つの権限を許可してください（システム設定 → プライバシーとセキュリティ）：
