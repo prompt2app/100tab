@@ -9,9 +9,10 @@ import SwiftUI
 import Combine
 import UniformTypeIdentifiers
 
-func dlog(_ m: String) {
-    guard ProcessInfo.processInfo.environment["TAB100_DEBUG"] != nil || FileManager.default.fileExists(atPath: "/tmp/100tab.debug") else { return }
-    let line = "\(Date()) \(m)\n"
+let debugLog = ProcessInfo.processInfo.environment["TAB100_DEBUG"] != nil || FileManager.default.fileExists(atPath: "/tmp/100tab.debug")
+func dlog(_ m: @autoclosure () -> String) {
+    guard debugLog else { return }
+    let line = "\(Date()) \(m())\n"
     if let h = FileHandle(forWritingAtPath: "/tmp/100tab.log") { h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); h.closeFile() }
     else { try? line.write(toFile: "/tmp/100tab.log", atomically: true, encoding: .utf8) }
 }
@@ -361,8 +362,22 @@ final class Thumbnails {
     func cached(_ wid: CGWindowID) -> NSImage? { cache[wid] }
     func put(_ wid: CGWindowID, _ img: NSImage) { cache[wid] = img }
 
+    /// 面板关掉 30 秒内没再打开，就把缩略图全部释放（每张约 0.5–1 MB）
+    private var releaseWork: DispatchWorkItem?
+    func scheduleRelease() {
+        releaseWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self, !Switcher.shared.active, !DockPreview.shared.isShowing else { return }
+            dlog("thumbnails released: \(self.cache.count)")
+            self.cache.removeAll()
+        }
+        releaseWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: w)
+    }
+
     func load(_ items: [WindowItem], onUpdate: @escaping @MainActor () -> Void) {
-        _ = Settings.previewSize
+        releaseWork?.cancel()
+        releaseWork = nil
         guard CGPreflightScreenCaptureAccess() else { return }
         let wanted = Set(items.filter { !$0.minimized && $0.wid != 0 }.map { $0.wid })
         guard !wanted.isEmpty else { return }
@@ -375,7 +390,7 @@ final class Thumbnails {
                         let filter = SCContentFilter(desktopIndependentWindow: w)
                         let cfg = SCStreamConfiguration()
                         let fw = max(w.frame.width, 1), fh = max(w.frame.height, 1)
-                        let width = min(Double(Settings.previewSize.width) * 2.6, fw * 2)
+                        let width = min(Double(Settings.previewSize.width) * 2, fw * 2)
                         cfg.width = Int(width)
                         cfg.height = Int(width * fh / fw)
                         cfg.showsCursor = false
@@ -820,6 +835,7 @@ final class Switcher {
         panel.orderOut(nil)
         items = []
         view.items = []
+        Thumbnails.shared.scheduleRelease()
     }
 }
 
@@ -854,8 +870,10 @@ final class DockPreview {
         }
         ensureObserver()
         // Dock 重启（改设置、系统更新）后要重新挂上
-        Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
-            MainActor.assumeIsolated { DockPreview.shared.ensureObserver() }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { n in
+            guard (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == "com.apple.dock" else { return }
+            // Dock 刚起来时列表还没建好，稍等再挂
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { MainActor.assumeIsolated { DockPreview.shared.ensureObserver() } }
         }
     }
 
@@ -986,12 +1004,13 @@ final class DockPreview {
         guard panel.isVisible else { return }
         let m = NSEvent.mouseLocation
         if panel.frame.insetBy(dx: -4, dy: -4).contains(m) { return }
-        if let h = hoveredApp, h != shownApp {
+        if let h = hoveredApp, h != shownApp, mouseRestsOnHoveredIcon() {
             // 停在别的图标上：之前扫过时没换，鼠标回来停住了就补排一次
-            if pendingShow == nil && Settings.dockPreview && !Switcher.shared.active && mouseRestsOnHoveredIcon() { scheduleShow(h) }
+            if pendingShow == nil && Settings.dockPreview && !Switcher.shared.active { scheduleShow(h) }
             return
         }
-        if NSUnionRect(panel.frame, shownIconRect).contains(m) && hoveredApp != nil { return }
+        // 鼠标已经不在那个图标上（只是扫过），照常按「离开图标和面板就关」处理
+        if NSUnionRect(panel.frame, shownIconRect).contains(m) && hoveredApp == shownApp { return }
         if NSUnionRect(panel.frame, shownIconRect).contains(m) && shownIconRect.insetBy(dx: -2, dy: -2).union(corridor()).contains(m) { return }
         hide()
     }
@@ -1012,11 +1031,14 @@ final class DockPreview {
         pendingShow = nil
         watchTimer?.invalidate()
         watchTimer = nil
+        let wasShowing = panel.isVisible
         panel.orderOut(nil)
         items = []
         view.items = []
         shownApp = nil
+        if wasShowing { Thumbnails.shared.scheduleRelease() }
     }
+    var isShowing: Bool { panel.isVisible }
 
     private func focus(_ i: Int) {
         guard items.indices.contains(i) else { return }
