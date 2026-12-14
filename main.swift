@@ -49,6 +49,28 @@ private func sym<T>(_ handle: UnsafeMutableRawPointer?, _ name: String, _: T.Typ
     return unsafeBitCast(p, to: T.self)
 }
 private let axGetWindow = sym(nil, "_AXUIElementGetWindow", AXGetWindowFn.self)
+private typealias MainConnFn = @convention(c) () -> UInt32
+private typealias HWCaptureFn = @convention(c) (UInt32, UnsafeMutablePointer<CGWindowID>, UInt32, UInt32) -> Unmanaged<CFArray>?
+private let mainConn = sym(skylight, "CGSMainConnectionID", MainConnFn.self)
+private let hwCapture = sym(skylight, "CGSHWCaptureWindowList", HWCaptureFn.self)
+
+/// 截最小化、被藏起来、在别的桌面上的窗口（ScreenCaptureKit 截不到这些；AltTab 也用这个接口）。
+/// 系统给的是原尺寸，缩到最宽 maxWidth 再存，省内存
+func captureOffscreenWindow(_ wid: CGWindowID, maxWidth: CGFloat) -> CGImage? {
+    guard let mainConn, let hwCapture else { return nil }
+    var id = wid
+    // 1<<11 只截窗口本身（不带阴影），1<<9 最佳分辨率
+    guard let arr = hwCapture(mainConn(), &id, 1, (1 << 11) | (1 << 9))?.takeRetainedValue() as? [CGImage],
+          let img = arr.first, img.width > 1, img.height > 1 else { return nil }
+    let w = min(CGFloat(img.width), maxWidth), h = (w * CGFloat(img.height) / CGFloat(img.width)).rounded()
+    if Int(w) >= img.width { return img }
+    guard let ctx = CGContext(data: nil, width: Int(w), height: Int(h), bitsPerComponent: 8, bytesPerRow: 0,
+                              space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+    else { return img }
+    ctx.interpolationQuality = .high
+    ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+    return ctx.makeImage() ?? img
+}
 private typealias AXRemoteFn = @convention(c) (CFData) -> Unmanaged<AXUIElement>?
 private let axRemote = sym(nil, "_AXUIElementCreateWithRemoteToken", AXRemoteFn.self)
 
@@ -149,7 +171,7 @@ enum Settings {
             "minimizedLast": true, "dockPreview": true, "dockClickMinimize": true, "excludedApps": "",
             "previewWidth": 250.0, "previewHeight": 156.0, "lockAspect": true, "appearanceMode": 2,
             "bgOpacity": 0.45, "spacing": 0.7, "unselectedOpacity": 0.75, "roundedCorners": true,
-            "panelShadow": false, "showMenuBarIcon": true,
+            "panelShadow": false, "showMenuBarIcon": true, "dockHoverDelay": 0.1, "dockSingleMode": 1,
         ])
     }
     static var modifiers: [HotkeyModifier] { HotkeyModifier.allCases.filter { d.bool(forKey: $0.key) } }
@@ -172,6 +194,10 @@ enum Settings {
     static var minimizedLast: Bool { d.bool(forKey: "minimizedLast") }
     static var dockPreview: Bool { d.bool(forKey: "dockPreview") }
     static var dockClickMinimize: Bool { d.bool(forKey: "dockClickMinimize") }
+    /// 只有一个窗口的应用：0 不弹 1 小卡片 2 正常大小
+    static var dockSingleMode: Int { d.integer(forKey: "dockSingleMode") }
+    /// 鼠标在 Dock 图标上停多久才弹预览（秒）
+    static var dockHoverDelay: Double { min(1, max(0.1, d.double(forKey: "dockHoverDelay"))) }
     static var excluded: Set<String> {
         Set((d.string(forKey: "excludedApps") ?? "").split(separator: "\n").map(String.init))
     }
@@ -379,8 +405,30 @@ final class Thumbnails {
         releaseWork?.cancel()
         releaseWork = nil
         guard CGPreflightScreenCaptureAccess() else { return }
-        let wanted = Set(items.filter { !$0.minimized && $0.wid != 0 }.map { $0.wid })
-        guard !wanted.isEmpty else { return }
+        let all = items.filter { $0.wid != 0 }.map { $0.wid }
+        guard !all.isEmpty else { return }
+        let maxW = Settings.previewSize.width * 2
+        // 先用系统窗口截图接口并行截（13 个窗口约 0.1 秒，最小化、藏起来、别的桌面上的也能截），
+        // 截好一张就画一张；个别截不到的再用 ScreenCaptureKit 补
+        let lock = NSLock()
+        var failed: [CGWindowID] = []
+        DispatchQueue.global(qos: .userInteractive).async {
+            DispatchQueue.concurrentPerform(iterations: all.count) { i in
+                let wid = all[i]
+                if let img = captureOffscreenWindow(wid, maxWidth: maxW) {
+                    let ns = NSImage(cgImage: img, size: NSSize(width: img.width, height: img.height))
+                    DispatchQueue.main.async { MainActor.assumeIsolated { self.cache[wid] = ns; onUpdate() } }
+                } else {
+                    lock.lock(); failed.append(wid); lock.unlock()
+                }
+            }
+            let rest = Set(failed)
+            guard !rest.isEmpty else { return }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.loadWithSCK(rest, maxW: maxW, onUpdate: onUpdate) } }
+        }
+    }
+
+    private func loadWithSCK(_ wanted: Set<CGWindowID>, maxW: CGFloat, onUpdate: @escaping @MainActor () -> Void) {
         Task { @MainActor in
             guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) else { return }
             let targets = content.windows.filter { wanted.contains($0.windowID) }
@@ -390,7 +438,7 @@ final class Thumbnails {
                         let filter = SCContentFilter(desktopIndependentWindow: w)
                         let cfg = SCStreamConfiguration()
                         let fw = max(w.frame.width, 1), fh = max(w.frame.height, 1)
-                        let width = min(Double(Settings.previewSize.width) * 2, fw * 2)
+                        let width = min(Double(maxW), fw * 2)
                         cfg.width = Int(width)
                         cfg.height = Int(width * fh / fw)
                         cfg.showsCursor = false
@@ -428,10 +476,14 @@ final class SwitcherView: NSView {
     private(set) var cols = 1
     private var thumb = CGSize(width: 250, height: 156)
     private var k: CGFloat = 1          // 整体缩放（窗口太多放不下时缩小）
+    /// 基础缩放：Dock 预览单个窗口用小卡片时小于 1
+    var compact: CGFloat = 1
     private var u: CGFloat = 1          // 间距缩放（设置里的「间距」，0.7 为 1 倍）
-    private var gap: CGFloat { 5 * u }
-    private var inner: CGFloat { 9 * u }
-    private var barH: CGFloat { 24 * k }
+    /// 单窗口模式（Dock 预览只有一个窗口时）：不要卡片框和标题栏，面板里就是一张窗口截图加角上的应用图标
+    private var single: Bool { compact < 1 }
+    private var gap: CGFloat { single ? 0 : 5 * u }
+    private var inner: CGFloat { single ? 2 * u : 9 * u }
+    private var barH: CGFloat { single ? -4 * u : 24 * k }
     private var pad: CGFloat { 12 * u }
     private var cellSize: CGSize {
         CGSize(width: thumb.width + 2 * (gap + inner), height: thumb.height + barH + 2 * (gap + inner) + 4 * u)
@@ -441,10 +493,10 @@ final class SwitcherView: NSView {
 
     func layoutFor(screen: NSRect) -> NSSize {
         let n = max(items.count, 1)
-        u = Settings.spacing / 0.7
+        u = Settings.spacing / 0.7 * min(1, compact + 0.2) // 小卡片的边距也跟着收一点
         let base = Settings.previewSize
         var size = NSSize.zero
-        k = 1
+        k = compact
         for _ in 0..<10 {
             thumb = CGSize(width: base.width * k, height: base.height * k)
             let cw = cellSize.width, ch = cellSize.height
@@ -473,6 +525,7 @@ final class SwitcherView: NSView {
     func closeRect(_ i: Int) -> NSRect {
         let cell = cellRect(i).insetBy(dx: gap, dy: gap)
         let side = 18 * k
+        if single { return .zero } // 单窗口模式不放关闭按钮（右键菜单里还能关）
         return NSRect(x: cell.maxX - inner - side, y: cell.minY + inner + (barH - side) / 2, width: side, height: side)
     }
 
@@ -501,7 +554,7 @@ final class SwitcherView: NSView {
             let cell = cellRect(i).insetBy(dx: gap, dy: gap)
             let active = i == selected || i == hovered
             let alpha: CGFloat = active ? 1 : dimOthers
-            if i == selected || i == hovered {
+            if (i == selected || i == hovered) && !single {
                 let bg = NSBezierPath(roundedRect: cell.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
                 let strong = i == selected
                 NSColor.controlAccentColor.withAlphaComponent(strong ? 0.22 : 0.10).setFill()
@@ -519,17 +572,17 @@ final class SwitcherView: NSView {
                 .font: NSFont.systemFont(ofSize: max(10, 11.5 * k)),
                 .foregroundColor: fg.withAlphaComponent(0.6 * alpha), .paragraphStyle: midPara,
             ]
-            let iconSide = header == nil ? 18 * k : 0
+            let iconSide = header == nil && !single ? 18 * k : 0
             let iconRect = NSRect(x: cell.minX + inner, y: cell.minY + inner + (barH - 18 * k) / 2, width: iconSide, height: 18 * k)
-            if header == nil {
+            if header == nil && !single {
                 it.app.icon?.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: alpha, respectFlipped: true, hints: nil)
             }
             let soleWindow = perApp[it.app.processIdentifier, default: 0] <= 1
-            let name = header == nil && (soleWindow || it.title.isEmpty) ? (it.app.localizedName ?? "") : ""
-            var title = it.title == name ? "" : it.title
+            let name = single ? "" : header == nil && (soleWindow || it.title.isEmpty) ? (it.app.localizedName ?? "") : ""
+            var title = single || it.title == name ? "" : it.title
             let status: String? = it.minimized ? tr("最小化", "Minimized", "最小化") : it.hidden ? tr("隐藏", "Hidden", "非表示") : nil
             let pillAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: max(9.5, 10.5 * k), weight: .medium),
-                                                             .foregroundColor: fg.withAlphaComponent(0.6)]
+                                                             .foregroundColor: single ? NSColor.white.withAlphaComponent(0.9) : fg.withAlphaComponent(0.6)]
             let pillW = status.map { ($0 as NSString).size(withAttributes: pillAttrs).width + 14 * k } ?? 0
             let reserve = max(it.ax != nil ? 24 * k : 0, status != nil ? pillW + 6 : 0)
             let textX = iconRect.maxX + (header == nil ? 6 : 2), textW = cell.maxX - inner - textX - reserve
@@ -547,7 +600,7 @@ final class SwitcherView: NSView {
             // 缩略图：保持窗口原始比例，放进预览框
             let thumbArea = NSRect(x: cell.minX + inner, y: cell.minY + inner + barH + 4 * u, width: thumb.width, height: thumb.height)
             let dim: CGFloat = (it.minimized || it.hidden) ? 0.55 * alpha : alpha
-            if let img = Thumbnails.shared.cached(it.wid), !it.minimized {
+            if let img = Thumbnails.shared.cached(it.wid) {
                 let s = img.size
                 let f = min(thumbArea.width / s.width, thumbArea.height / s.height)
                 let r = NSRect(x: thumbArea.midX - s.width * f / 2, y: thumbArea.midY - s.height * f / 2,
@@ -567,25 +620,38 @@ final class SwitcherView: NSView {
                 path.addClip()
                 img.draw(in: r, from: .zero, operation: .sourceOver, fraction: dim, respectFlipped: true, hints: nil)
                 NSGraphicsContext.restoreGraphicsState()
-                fg.withAlphaComponent(0.12 * alpha).setStroke()
-                path.lineWidth = 1
+                if single && i == hovered {
+                    // 鼠标指着时描一圈强调色，看得出能点
+                    NSColor.controlAccentColor.setStroke()
+                    path.lineWidth = 2
+                } else {
+                    fg.withAlphaComponent(0.12 * alpha).setStroke()
+                    path.lineWidth = 1
+                }
                 path.stroke()
+                if single, let icon = it.app.icon {
+                    // 右下角压一个应用图标，一眼看出是哪个应用
+                    let side = 30 * u
+                    icon.draw(in: NSRect(x: r.maxX - side * 0.8, y: r.maxY - side * 0.8, width: side, height: side),
+                              from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                }
             } else if let icon = it.app.icon {
                 let side = min(thumbArea.width, thumbArea.height) * 0.6
                 let r = NSRect(x: thumbArea.midX - side / 2, y: thumbArea.midY - side / 2, width: side, height: side)
                 icon.draw(in: r, from: .zero, operation: .sourceOver, fraction: dim, respectFlipped: true, hints: nil)
             }
             // 状态标签（最小化 / 隐藏）：没显示关闭按钮时放在标题栏右边
-            if let status, !(active && it.ax != nil) {
+            if let status, single || !(active && it.ax != nil) {
                 let ph = 18 * k
-                let pr = NSRect(x: cell.maxX - inner - pillW, y: cell.minY + inner + (barH - ph) / 2, width: pillW, height: ph)
-                fg.withAlphaComponent(0.1).setFill()
+                let pr = single ? NSRect(x: thumbArea.minX + 6 * u, y: thumbArea.minY + 6 * u, width: pillW, height: ph)
+                    : NSRect(x: cell.maxX - inner - pillW, y: cell.minY + inner + (barH - ph) / 2, width: pillW, height: ph)
+                (single ? NSColor.black.withAlphaComponent(0.55) : fg.withAlphaComponent(0.1)).setFill()
                 NSBezierPath(roundedRect: pr, xRadius: ph / 2, yRadius: ph / 2).fill()
                 let ts = (status as NSString).size(withAttributes: pillAttrs)
                 (status as NSString).draw(at: NSPoint(x: pr.midX - ts.width / 2, y: pr.midY - ts.height / 2), withAttributes: pillAttrs)
             }
             // 关闭按钮：选中或鼠标指着时显示，平时灰色，鼠标放上去变红
-            if active && it.ax != nil {
+            if active && it.ax != nil && !single {
                 let cr = closeRect(i)
                 let hot = closeHovered && i == hovered
                 (hot ? NSColor(red: 1, green: 0.37, blue: 0.34, alpha: 1) : fg.withAlphaComponent(0.14)).setFill()
@@ -610,13 +676,13 @@ final class SwitcherView: NSView {
     override func mouseMoved(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         hovered = index(at: p)
-        closeHovered = hovered.map { closeRect($0).insetBy(dx: -3, dy: -3).contains(p) } ?? false
+        closeHovered = single ? false : hovered.map { closeRect($0).insetBy(dx: -3, dy: -3).contains(p) } ?? false
     }
     override func mouseExited(with event: NSEvent) { hovered = nil; closeHovered = false }
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         guard let i = index(at: p) else { return }
-        if items[i].ax != nil && closeRect(i).insetBy(dx: -4, dy: -4).contains(p) { onClose?(i) } else { onClick?(i) }
+        if items[i].ax != nil && !single && closeRect(i).insetBy(dx: -4, dy: -4).contains(p) { onClose?(i) } else { onClick?(i) }
     }
     var onRightClick: ((Int, NSEvent) -> Void)?
     override func rightMouseDown(with event: NSEvent) {
@@ -937,18 +1003,35 @@ final class DockPreview {
         scheduleShow(app)
     }
 
-    /// 已经弹出预览时，鼠标往面板移动可能斜着扫过旁边的图标：要在新图标上停稳 0.3 秒才换，扫过去的不换
+    /// 鼠标要在图标上停稳才弹：只是路过（比如从 Dock 往上去点别的程序的按钮）不弹。
+    /// 已经弹出预览时，鼠标往面板移动可能斜着扫过旁边的图标：要在新图标上停稳才换，扫过去的不换
     private func scheduleShow(_ app: NSRunningApplication) {
         let switching = panel.isVisible
-        let work = DispatchWorkItem { [weak self] in
+        // 有了停稳判定，斜着往面板走时扫过旁边图标不会误换，所以切换不用再额外多等
+        let delay = Settings.dockHoverDelay
+        let gap = 0.05 // 停稳判定：最后这段时间里鼠标移动不超过 10 像素（约每秒 200 像素，手放着微微抖不算动）
+        after(max(0, delay - gap)) { [weak self] in
+            self?.confirmShow(app, switching: switching, from: NSEvent.mouseLocation, gap: gap)
+        }
+    }
+
+    /// 到点时鼠标还在动就接着等，直到停下来（移到别的图标或离开 Dock 会取消）
+    private func confirmShow(_ app: NSRunningApplication, switching: Bool, from p: NSPoint, gap: Double) {
+        after(gap) { [weak self] in
             guard let self else { return }
+            guard self.hoveredApp == app else { self.pendingShow = nil; return }
+            let m = NSEvent.mouseLocation
+            if hypot(m.x - p.x, m.y - p.y) > 10 { self.confirmShow(app, switching: switching, from: m, gap: gap); return }
             self.pendingShow = nil
-            guard self.hoveredApp == app else { return }
             if switching && !self.mouseRestsOnHoveredIcon() { return } // checkMouse 会在鼠标回到图标上时再排
             self.show(app, iconRect: self.hoveredRect)
         }
+    }
+
+    private func after(_ t: Double, _ f: @escaping () -> Void) {
+        let work = DispatchWorkItem(block: f)
         pendingShow = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + (switching ? 0.3 : 0.1), execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + t, execute: work)
     }
 
     private func mouseRestsOnHoveredIcon() -> Bool {
@@ -969,9 +1052,14 @@ final class DockPreview {
         items = WindowList.collect(onlyPid: app.processIdentifier)
         dlog("dock show \(app.localizedName ?? "") windows=\(items.count)")
         guard !items.isEmpty else { hide(); return } // 没有窗口的应用不弹
+        // 只有一个窗口：没得选，主要是瞄一眼内容，按设置不弹或者用小卡片（不要顶部应用名那行，缩略图小一圈）
+        let single = items.count == 1
+        if single && Settings.dockSingleMode == 0 { dlog("dock skip single window"); hide(); return }
+        let small = single && Settings.dockSingleMode == 1
         shownApp = app
         shownIconRect = iconRect
-        view.header = app
+        view.header = small ? nil : app
+        view.compact = small ? 0.75 : 1
         view.items = items
         view.selected = -1
         view.hovered = nil
@@ -1009,25 +1097,36 @@ final class DockPreview {
     private func checkMouse() {
         guard panel.isVisible else { return }
         let m = NSEvent.mouseLocation
-        if panel.frame.insetBy(dx: -4, dy: -4).contains(m) { return }
+        if panel.frame.insetBy(dx: -4, dy: -4).contains(m) { leftAt = nil; return }
         if let h = hoveredApp, h != shownApp, mouseRestsOnHoveredIcon() {
             // 停在别的图标上：之前扫过时没换，鼠标回来停住了就补排一次
             if pendingShow == nil && Settings.dockPreview && !Switcher.shared.active { scheduleShow(h) }
             return
         }
-        // 鼠标已经不在那个图标上（只是扫过），照常按「离开图标和面板就关」处理
-        if NSUnionRect(panel.frame, shownIconRect).contains(m) && hoveredApp == shownApp { return }
-        if NSUnionRect(panel.frame, shownIconRect).contains(m) && shownIconRect.insetBy(dx: -2, dy: -2).union(corridor()).contains(m) { return }
-        hide()
+        let prev = lastMouse
+        lastMouse = m
+        if shownIconRect.insetBy(dx: -2, dy: -2).contains(m) { leftAt = nil; return }
+        // 在面板下面这段 Dock 上、而且还在移动：是在斜着往面板远处的窗口走，不关；
+        // 停下来了（比如停在文件夹、分隔线上）就按出界算，免得面板一直不关
+        let moving = hypot(m.x - prev.x, m.y - prev.y) > 3
+        if corridor().contains(m) && moving { leftAt = nil; return }
+        // 出界后给 0.35 秒宽限：斜着走可能短暂擦出边界
+        if pendingShow == nil, let t = leftAt {
+            if Date().timeIntervalSince(t) >= 0.35 { hide() }
+        } else if leftAt == nil {
+            leftAt = Date()
+        }
     }
+    private var leftAt: Date?
+    private var lastMouse = NSPoint.zero
 
-    /// 图标和面板之间的空隙，鼠标经过时不关
+    /// 图标和面板之间整条 Dock：面板比图标宽时，鼠标沿着 Dock 斜着走到面板远处的窗口也不关
     private func corridor() -> NSRect {
         let p = panel.frame, i = shownIconRect
         switch UserDefaults(suiteName: "com.apple.dock")?.string(forKey: "orientation") ?? "bottom" {
-        case "left": return NSRect(x: i.maxX, y: i.minY, width: max(0, p.minX - i.maxX), height: i.height)
-        case "right": return NSRect(x: p.maxX, y: i.minY, width: max(0, i.minX - p.maxX), height: i.height)
-        default: return NSRect(x: i.minX, y: i.maxY, width: i.width, height: max(0, p.minY - i.maxY))
+        case "left": return NSRect(x: i.minX, y: min(p.minY, i.minY), width: max(0, p.minX - i.minX), height: max(p.maxY, i.maxY) - min(p.minY, i.minY))
+        case "right": return NSRect(x: p.maxX, y: min(p.minY, i.minY), width: max(0, i.maxX - p.maxX), height: max(p.maxY, i.maxY) - min(p.minY, i.minY))
+        default: return NSRect(x: min(p.minX, i.minX), y: i.minY, width: max(p.maxX, i.maxX) - min(p.minX, i.minX), height: max(0, p.minY - i.minY))
         }
     }
 
@@ -1038,6 +1137,7 @@ final class DockPreview {
         watchTimer?.invalidate()
         watchTimer = nil
         let wasShowing = panel.isVisible
+        leftAt = nil
         panel.orderOut(nil)
         items = []
         view.items = []
@@ -1137,6 +1237,8 @@ struct SettingsView: View {
     @AppStorage("minimizedLast") private var minimizedLast = true
     @AppStorage("dockPreview") private var dockPreview = true
     @AppStorage("dockClickMinimize") private var dockClickMinimize = true
+    @AppStorage("dockHoverDelay") private var dockHoverDelay = 0.1
+    @AppStorage("dockSingleMode") private var dockSingleMode = 1
     @AppStorage("excludedApps") private var excludedApps = ""
     @State private var loginOn = SMAppService.mainApp.status == .enabled
     @State private var axOn = AXIsProcessTrusted()
@@ -1215,6 +1317,15 @@ struct SettingsView: View {
             case .dock:
             Section("Dock") {
                 toggle(tr("鼠标停在 Dock 图标上时显示窗口预览", "Show window previews when hovering Dock icons", "Dock アイコンにマウスを置くとプレビューを表示"), nil, $dockPreview)
+                if dockPreview {
+                    Picker(tr("只有一个窗口时", "Apps with one window", "ウインドウが 1 つだけのとき"), selection: $dockSingleMode) {
+                        Text(tr("不弹", "Don't show", "表示しない")).tag(0)
+                        Text(tr("小卡片", "Small card", "小さいカード")).tag(1)
+                        Text(tr("正常大小", "Normal size", "通常サイズ")).tag(2)
+                    }
+                    slider(tr("悬停多久才弹出", "Hover delay", "表示までの時間"), $dockHoverDelay, 0.1...1, step: 0.05, format: tr("%.2f 秒", "%.2f s", "%.2f 秒"))
+                    caption(tr("鼠标要在图标上停稳才弹，只是从 Dock 上划过不会弹", "Previews appear only when the mouse rests on an icon, not when it just passes over the Dock", "マウスがアイコン上で止まったときだけ表示し、Dock を通り過ぎただけでは表示しません"))
+                }
                 toggle(tr("点击当前应用的 Dock 图标时最小化它的窗口", "Click the active app's Dock icon to minimize its windows", "使用中のアプリの Dock アイコンをクリックで最小化"), nil, $dockClickMinimize)
             }
             case .excluded:
@@ -1648,6 +1759,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     save(sw, "switcher")
     if let dock = spec["dock"] as? [String: Any] {
         let dv = SwitcherView(); dv.header = app(dock["bundle"] as? String ?? ""); dv.items = items(dock["items"] as? [[String: Any]] ?? [])
+        if dock["compact"] as? Bool == true { dv.header = nil; dv.compact = 0.75 } // 单窗口小卡片
         dv.selected = 1
         save(dv, "dock")
     }
