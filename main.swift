@@ -930,6 +930,9 @@ final class DockPreview {
     private var watchTimer: Timer?
     private var pendingShow: DispatchWorkItem?
     private var swallowMouseUp = false
+    /// 在 Dock 图标上右键（或按住 Control 点）弹出了 Dock 菜单：这个图标先不弹预览，移到别的图标或离开它再恢复
+    private var suppressedApp: NSRunningApplication?
+    private var suppressedRect: NSRect = .zero
 
     func start() {
         view.selected = -1
@@ -993,11 +996,16 @@ final class DockPreview {
         else {
             hoveredApp = nil
             hoveredRect = .zero
+            if !suppressedRect.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation) { suppressedApp = nil }
             return // 不立刻关，交给定时检查：鼠标可能正移向预览面板
         }
         hoveredApp = app
         hoveredRect = iconRect(item)
         dlog("dock hover \(app.localizedName ?? "") rect=\(hoveredRect)")
+        if let s = suppressedApp {
+            if s == app { return }
+            suppressedApp = nil
+        }
         guard Settings.dockPreview, !Switcher.shared.active else { return }
         if app == shownApp && panel.isVisible { shownIconRect = hoveredRect; return }
         scheduleShow(app)
@@ -1019,7 +1027,7 @@ final class DockPreview {
     private func confirmShow(_ app: NSRunningApplication, switching: Bool, from p: NSPoint, gap: Double) {
         after(gap) { [weak self] in
             guard let self else { return }
-            guard self.hoveredApp == app else { self.pendingShow = nil; return }
+            guard self.hoveredApp == app, self.suppressedApp != app else { self.pendingShow = nil; return }
             let m = NSEvent.mouseLocation
             if hypot(m.x - p.x, m.y - p.y) > 10 { self.confirmShow(app, switching: switching, from: m, gap: gap); return }
             self.pendingShow = nil
@@ -1100,7 +1108,7 @@ final class DockPreview {
         if panel.frame.insetBy(dx: -4, dy: -4).contains(m) { leftAt = nil; return }
         if let h = hoveredApp, h != shownApp, mouseRestsOnHoveredIcon() {
             // 停在别的图标上：之前扫过时没换，鼠标回来停住了就补排一次
-            if pendingShow == nil && Settings.dockPreview && !Switcher.shared.active { scheduleShow(h) }
+            if pendingShow == nil && suppressedApp != h && Settings.dockPreview && !Switcher.shared.active { scheduleShow(h) }
             return
         }
         let prev = lastMouse
@@ -1174,6 +1182,16 @@ final class DockPreview {
         hide()
         swallowMouseUp = true
         return true
+    }
+
+    /// 在 Dock 图标上右键（或 Control+点击）：Dock 要弹菜单，预览收起来，别挡着菜单
+    func handleDockRightClick() {
+        let m = NSEvent.mouseLocation
+        guard let app = hoveredApp, hoveredRect.insetBy(dx: -2, dy: -2).contains(m) else { return }
+        dlog("dock right click \(app.localizedName ?? "")")
+        suppressedApp = app
+        suppressedRect = hoveredRect
+        hide()
     }
 
     func consumeMouseUp() -> Bool {
@@ -1461,8 +1479,12 @@ private func handleEvent(_ type: CGEventType, _ event: CGEvent) -> Bool {
     case .leftMouseDown:
         return MainActor.assumeIsolated {
             Switcher.shared.clickOutside()
+            if flags.contains(.maskControl) { DockPreview.shared.handleDockRightClick(); return false }
             return DockPreview.shared.handleDockClick()
         }
+    case .rightMouseDown:
+        MainActor.assumeIsolated { DockPreview.shared.handleDockRightClick() }
+        return false
     case .leftMouseUp:
         return MainActor.assumeIsolated { DockPreview.shared.consumeMouseUp() }
     case .keyDown:
@@ -1519,7 +1541,7 @@ private let tapCallback: CGEventTapCallBack = { _, type, event, _ in
 func installEventTap() -> Bool {
     if eventTap != nil { return true }
     let mask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue) | (1 << CGEventType.flagsChanged.rawValue)
-        | (1 << CGEventType.leftMouseDown.rawValue) | (1 << CGEventType.leftMouseUp.rawValue)
+        | (1 << CGEventType.leftMouseDown.rawValue) | (1 << CGEventType.leftMouseUp.rawValue) | (1 << CGEventType.rightMouseDown.rawValue)
     guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                       eventsOfInterest: CGEventMask(mask), callback: tapCallback, userInfo: nil) else { dlog("tapCreate failed"); return false }
     let src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
