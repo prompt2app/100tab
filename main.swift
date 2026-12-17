@@ -950,6 +950,11 @@ final class DockPreview {
             // Dock 刚起来时列表还没建好，稍等再挂
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { MainActor.assumeIsolated { DockPreview.shared.ensureObserver() } }
         }
+        // 上面的通知不一定来（实测 killall Dock 后收不到），Dock 刚起来时也可能还没建好列表、挂不上；
+        // 定时看一眼 Dock 进程号，变了或者上次没挂上就重挂，不然 Dock 重启后预览就一直不弹
+        Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
+            MainActor.assumeIsolated { DockPreview.shared.ensureObserver() }
+        }
     }
 
     func ensureObserver() {
