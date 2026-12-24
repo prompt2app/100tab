@@ -479,12 +479,16 @@ final class SwitcherView: NSView {
     /// 基础缩放：Dock 预览单个窗口用小卡片时小于 1
     var compact: CGFloat = 1
     private var u: CGFloat = 1          // 间距缩放（设置里的「间距」，0.7 为 1 倍）
-    /// 单窗口模式（Dock 预览只有一个窗口时）：不要卡片框和标题栏，面板里就是一张窗口截图加角上的应用图标
+    /// 单窗口模式：窗口的宽高比，面板按它贴合截图，不留多余的黑边
+    var aspect: CGFloat?
+    /// 单窗口模式（Dock 预览只有一个窗口时）：不要卡片框和标题栏，面板里就是一张窗口截图，四周一圈等宽的窄边
     private var single: Bool { compact < 1 }
     private var gap: CGFloat { single ? 0 : 5 * u }
-    private var inner: CGFloat { single ? 2 * u : 9 * u }
+    private var inner: CGFloat { single ? 0 : 9 * u }
     private var barH: CGFloat { single ? -4 * u : 24 * k }
-    private var pad: CGFloat { 12 * u }
+    private var pad: CGFloat { single ? Self.singlePad : 12 * u }
+    static let singlePad: CGFloat = 6
+    static let singleRadius: CGFloat = 8
     private var cellSize: CGSize {
         CGSize(width: thumb.width + 2 * (gap + inner), height: thumb.height + barH + 2 * (gap + inner) + 4 * u)
     }
@@ -499,6 +503,10 @@ final class SwitcherView: NSView {
         k = compact
         for _ in 0..<10 {
             thumb = CGSize(width: base.width * k, height: base.height * k)
+            if single, let a = aspect ?? items.first.flatMap({ Thumbnails.shared.cached($0.wid)?.size }).map({ $0.width / max($0.height, 1) }), a > 0 {
+                // 特别窄长的窗口也留够最小尺寸
+                thumb = CGSize(width: max(80, min(thumb.width, thumb.height * a)).rounded(), height: max(50, min(thumb.height, thumb.width / a)).rounded())
+            }
             let cw = cellSize.width, ch = cellSize.height
             let maxCols = max(1, Int((screen.width * 0.92 - pad * 2) / cw))
             cols = min(n, maxCols)
@@ -607,7 +615,7 @@ final class SwitcherView: NSView {
                 let f = min(thumbArea.width / s.width, thumbArea.height / s.height)
                 let r = NSRect(x: thumbArea.midX - s.width * f / 2, y: thumbArea.midY - s.height * f / 2,
                                width: s.width * f, height: s.height * f)
-                let cr = Settings.roundedCorners ? 7 * k : 0
+                let cr = !Settings.roundedCorners ? 0 : single ? Self.singleRadius : 7 * k
                 let path = NSBezierPath(roundedRect: r, xRadius: cr, yRadius: cr)
                 NSGraphicsContext.saveGraphicsState()
                 let sh = NSShadow()
@@ -631,12 +639,6 @@ final class SwitcherView: NSView {
                     path.lineWidth = 1
                 }
                 path.stroke()
-                if single, let icon = it.app.icon {
-                    // 右下角压一个应用图标，一眼看出是哪个应用
-                    let side = 30 * u
-                    icon.draw(in: NSRect(x: r.maxX - side * 0.8, y: r.maxY - side * 0.8, width: side, height: side),
-                              from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-                }
             } else if let icon = it.app.icon {
                 let side = min(thumbArea.width, thumbArea.height) * 0.6
                 let r = NSRect(x: thumbArea.midX - side / 2, y: thumbArea.midY - side / 2, width: side, height: side)
@@ -726,7 +728,7 @@ func makeHUDPanel(_ view: NSView) -> NSPanel {
 
 /// 按设置刷新面板外观（跟随系统 / 浅色 / 深色、背景不透明度、圆角、阴影）
 @MainActor
-func applyAppearance(_ panel: NSPanel) {
+func applyAppearance(_ panel: NSPanel, radius: CGFloat = 18) {
     switch Settings.appearanceMode {
     case 1: panel.appearance = NSAppearance(named: .aqua)
     case 2: panel.appearance = NSAppearance(named: .darkAqua)
@@ -736,7 +738,7 @@ func applyAppearance(_ panel: NSPanel) {
     guard let effect = panel.contentView as? NSVisualEffectView else { return }
     let dark = panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     effect.material = dark ? .hudWindow : .popover
-    effect.layer?.cornerRadius = Settings.roundedCorners ? 18 : 6
+    effect.layer?.cornerRadius = Settings.roundedCorners ? radius : 6
     // 深色面板描一圈细亮边，边缘更清楚
     effect.layer?.borderWidth = dark ? 1 : 0
     effect.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
@@ -1081,11 +1083,13 @@ final class DockPreview {
         shownIconRect = iconRect
         view.header = small ? nil : app
         view.compact = small ? 0.75 : 1
+        view.aspect = small ? windowAspect(items[0].wid) : nil
         view.items = items
         view.selected = -1
         view.hovered = nil
         Thumbnails.shared.load(items) { [weak self] in self?.view.needsDisplay = true }
-        applyAppearance(panel)
+        // 单窗口：外圆角 = 截图圆角 + 边宽，两圈圆角同心
+        applyAppearance(panel, radius: small ? SwitcherView.singleRadius + SwitcherView.singlePad : 18)
         relayout()
         panel.orderFrontRegardless()
         dlog("dock panel frame=\(panel.frame) visible=\(panel.isVisible) screens=\(NSScreen.screens.map { $0.frame })")
@@ -1094,6 +1098,17 @@ final class DockPreview {
                 MainActor.assumeIsolated { DockPreview.shared.checkMouse() }
             }
         }
+    }
+
+    /// 窗口的宽高比（不用截图权限，最小化的窗口也能取到）
+    private func windowAspect(_ wid: CGWindowID) -> CGFloat? {
+        // 按窗口号直接查：CGWindowListCopyWindowInfo(.optionIncludingWindow) 查不到最小化和藏起来的窗口
+        var id = UnsafeRawPointer(bitPattern: UInt(wid))
+        guard wid != 0, let ids = CFArrayCreate(nil, &id, 1, nil),
+              let info = (CGWindowListCreateDescriptionFromArray(ids) as? [[String: Any]])?.first,
+              let b = info[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b), r.width > 1, r.height > 1
+        else { return nil }
+        return r.width / r.height
     }
 
     private func relayout() {
