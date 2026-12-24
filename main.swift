@@ -469,7 +469,7 @@ final class SwitcherView: NSView {
     var hovered: Int? { didSet { if hovered != oldValue { needsDisplay = true } } }
     /// 设置后在面板顶部显示一次应用图标和名字，卡片上只写窗口标题（Dock 预览用）
     var header: NSRunningApplication?
-    private var headerH: CGFloat { header == nil ? 0 : 30 * u }
+    private var headerH: CGFloat { header == nil ? 0 : 24 * u }
     var closeHovered = false { didSet { if closeHovered != oldValue { needsDisplay = true } } }
 
     // 布局参数（layoutFor 里按设置和屏幕大小算）
@@ -479,14 +479,14 @@ final class SwitcherView: NSView {
     /// 基础缩放：Dock 预览单个窗口用小卡片时小于 1
     var compact: CGFloat = 1
     private var u: CGFloat = 1          // 间距缩放（设置里的「间距」，0.7 为 1 倍）
-    /// 单窗口模式：窗口的宽高比，面板按它贴合截图，不留多余的黑边
-    var aspect: CGFloat?
+    /// Dock 预览：各窗口的宽高比，面板按它贴合截图，不留多余的黑边
+    var aspects: [CGFloat] = []
     /// 单窗口模式（Dock 预览只有一个窗口时）：不要卡片框和标题栏，面板里就是一张窗口截图，四周一圈等宽的窄边
     private var single: Bool { compact < 1 }
-    private var gap: CGFloat { single ? 0 : 5 * u }
-    private var inner: CGFloat { single ? 0 : 9 * u }
-    private var barH: CGFloat { single ? -4 * u : 24 * k }
-    private var pad: CGFloat { single ? Self.singlePad : 12 * u }
+    private var gap: CGFloat { single ? 0 : header != nil ? 1 * u : 5 * u }
+    private var inner: CGFloat { single ? 0 : header != nil ? 6 * u : 9 * u }
+    private var barH: CGFloat { single ? -4 * u : header != nil ? 20 * k : 24 * k }
+    private var pad: CGFloat { single ? Self.singlePad : header != nil ? 7 * u : 12 * u }
     static let singlePad: CGFloat = 6
     static let singleRadius: CGFloat = 8
     private var cellSize: CGSize {
@@ -503,9 +503,12 @@ final class SwitcherView: NSView {
         k = compact
         for _ in 0..<10 {
             thumb = CGSize(width: base.width * k, height: base.height * k)
-            if single, let a = aspect ?? items.first.flatMap({ Thumbnails.shared.cached($0.wid)?.size }).map({ $0.width / max($0.height, 1) }), a > 0 {
+            if single, let a = aspects.first ?? items.first.flatMap({ Thumbnails.shared.cached($0.wid)?.size }).map({ $0.width / max($0.height, 1) }), a > 0 {
                 // 特别窄长的窗口也留够最小尺寸
                 thumb = CGSize(width: max(80, min(thumb.width, thumb.height * a)).rounded(), height: max(50, min(thumb.height, thumb.width / a)).rounded())
+            } else if header != nil, let a = aspects.min(), a > 0 {
+                // 多个窗口：宽度统一，高度按最高的那张收，缩略图上下不留空
+                thumb.height = max(50, min(thumb.height, thumb.width / a)).rounded()
             }
             let cw = cellSize.width, ch = cellSize.height
             let maxCols = max(1, Int((screen.width * 0.92 - pad * 2) / cw))
@@ -552,13 +555,13 @@ final class SwitcherView: NSView {
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         let fg = dark ? NSColor.white : NSColor.black
         if let app = header {
-            let side: CGFloat = 20 * u
-            let ir = NSRect(x: pad + gap + inner, y: pad + (headerH - side) / 2 + 2 * u, width: side, height: side)
+            let side: CGFloat = 18 * u
+            let ir = NSRect(x: pad + gap + inner, y: pad + (headerH - side) / 2 + 1 * u, width: side, height: side)
             app.icon?.draw(in: ir, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: fg]
+            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: fg]
             let name = (app.localizedName ?? "") as NSString
             let h = name.size(withAttributes: attrs).height
-            name.draw(at: NSPoint(x: ir.maxX + 8, y: ir.midY - h / 2), withAttributes: attrs)
+            name.draw(at: NSPoint(x: ir.maxX + 6, y: ir.midY - h / 2), withAttributes: attrs)
         }
         for (i, it) in items.enumerated() {
             let cell = cellRect(i).insetBy(dx: gap, dy: gap)
@@ -595,7 +598,7 @@ final class SwitcherView: NSView {
                                                              .foregroundColor: single ? NSColor.white.withAlphaComponent(0.9) : fg.withAlphaComponent(0.6)]
             let pillW = status.map { ($0 as NSString).size(withAttributes: pillAttrs).width + 14 * k } ?? 0
             let reserve = max(it.ax != nil ? 24 * k : 0, status != nil ? pillW + 6 : 0)
-            let textX = iconRect.maxX + (header == nil ? 6 : 2), textW = cell.maxX - inner - textX - reserve
+            let textX = iconRect.maxX + (header == nil ? 6 : 1), textW = cell.maxX - inner - textX - reserve
             let nameW = name.isEmpty ? -6 : min((name as NSString).size(withAttributes: nameAttrs).width + 2, title.isEmpty ? textW : textW * 0.5)
             if header != nil && title.isEmpty { title = it.title }
             let textY = iconRect.minY + (18 * k - 16 * k) / 2
@@ -1083,13 +1086,13 @@ final class DockPreview {
         shownIconRect = iconRect
         view.header = small ? nil : app
         view.compact = small ? 0.75 : 1
-        view.aspect = small ? windowAspect(items[0].wid) : nil
+        view.aspects = items.compactMap { windowAspect($0.wid) }
         view.items = items
         view.selected = -1
         view.hovered = nil
         Thumbnails.shared.load(items) { [weak self] in self?.view.needsDisplay = true }
         // 单窗口：外圆角 = 截图圆角 + 边宽，两圈圆角同心
-        applyAppearance(panel, radius: small ? SwitcherView.singleRadius + SwitcherView.singlePad : 18)
+        applyAppearance(panel, radius: small ? SwitcherView.singleRadius + SwitcherView.singlePad : 16)
         relayout()
         panel.orderFrontRegardless()
         dlog("dock panel frame=\(panel.frame) visible=\(panel.isVisible) screens=\(NSScreen.screens.map { $0.frame })")
