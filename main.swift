@@ -537,7 +537,9 @@ final class SwitcherView: NSView {
         var perApp: [pid_t: Int] = [:]
         for it in items { perApp[it.app.processIdentifier, default: 0] += 1 }
         let radius: CGFloat = Settings.roundedCorners ? 12 : 3
-        let dimOthers = Settings.unselectedOpacity
+        // 有选中或指着的窗口时才压暗其他窗口；Dock 预览刚弹出时谁都没选，全部正常显示，不然整块发灰
+        let anyActive = items.indices.contains(selected) || hovered != nil
+        let dimOthers = anyActive ? Settings.unselectedOpacity : 1
         // 按面板实际主题直接定颜色（系统动态色在面板里有时解析错，深色下标题会看不见）
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         let fg = dark ? NSColor.white : NSColor.black
@@ -735,9 +737,15 @@ func applyAppearance(_ panel: NSPanel) {
     let dark = panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     effect.material = dark ? .hudWindow : .popover
     effect.layer?.cornerRadius = Settings.roundedCorners ? 18 : 6
+    // 深色面板描一圈细亮边，边缘更清楚
+    effect.layer?.borderWidth = dark ? 1 : 0
+    effect.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
     if let tint = effect.subviews.first, tint !== effect.subviews.last {
         tint.frame = effect.bounds
-        tint.layer?.backgroundColor = (dark ? NSColor.black : NSColor.white).withAlphaComponent(Settings.bgOpacity).cgColor
+        // 深色：底色用偏冷的炭黑，并且盖得更实（默认 0.45 时约 83%），不然浅色背景透上来会变成脏灰色
+        let o = Settings.bgOpacity
+        let color = dark ? NSColor(srgbRed: 0.105, green: 0.11, blue: 0.125, alpha: 1 - pow(1 - o, 3)) : NSColor.white.withAlphaComponent(o)
+        tint.layer?.backgroundColor = color.cgColor
     }
 }
 
