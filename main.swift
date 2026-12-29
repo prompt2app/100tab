@@ -946,6 +946,8 @@ final class DockPreview {
     /// 在 Dock 图标上右键（或按住 Control 点）弹出了 Dock 菜单：这个图标先不弹预览，移到别的图标或离开它再恢复
     private var suppressedApp: NSRunningApplication?
     private var suppressedRect: NSRect = .zero
+    private var suppressTimer: Timer?
+    private var hoveredItem: AXUIElement?
 
     func start() {
         view.selected = -1
@@ -1018,10 +1020,11 @@ final class DockPreview {
             return // 不立刻关，交给定时检查：鼠标可能正移向预览面板
         }
         hoveredApp = app
+        hoveredItem = item
         hoveredRect = iconRect(item)
         dlog("dock hover \(app.localizedName ?? "") rect=\(hoveredRect)")
         if let s = suppressedApp {
-            if s == app { return }
+            if s == app { suppressedRect = hoveredRect; return } // 点完 Dock 图标位置可能会挪
             suppressedApp = nil
         }
         guard Settings.dockPreview, !Switcher.shared.active else { return }
@@ -1049,6 +1052,9 @@ final class DockPreview {
             let m = NSEvent.mouseLocation
             if hypot(m.x - p.x, m.y - p.y) > 10 { self.confirmShow(app, switching: switching, from: m, gap: gap); return }
             self.pendingShow = nil
+            // 鼠标离开图标时 Dock 也会再报一次原来的图标：已经不在图标上就不弹（位置重新取，Dock 放大时会变）
+            if let item = self.hoveredItem { self.hoveredRect = self.iconRect(item) }
+            if self.distance(m, self.hoveredRect) > 20 { return }
             if switching && !self.mouseRestsOnHoveredIcon() { return } // checkMouse 会在鼠标回到图标上时再排
             self.show(app, iconRect: self.hoveredRect)
         }
@@ -1097,7 +1103,7 @@ final class DockPreview {
         panel.orderFrontRegardless()
         dlog("dock panel frame=\(panel.frame) visible=\(panel.isVisible) screens=\(NSScreen.screens.map { $0.frame })")
         if watchTimer == nil {
-            watchTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+            watchTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
                 MainActor.assumeIsolated { DockPreview.shared.checkMouse() }
             }
         }
@@ -1147,15 +1153,22 @@ final class DockPreview {
         if shownIconRect.insetBy(dx: -2, dy: -2).contains(m) { leftAt = nil; return }
         // 在面板下面这段 Dock 上、而且还在移动：是在斜着往面板远处的窗口走，不关；
         // 停下来了（比如停在文件夹、分隔线上）就按出界算，免得面板一直不关
-        let moving = hypot(m.x - prev.x, m.y - prev.y) > 3
+        let moving = hypot(m.x - prev.x, m.y - prev.y) > 1.5
         if corridor().contains(m) && moving { leftAt = nil; return }
-        // 出界后给 0.35 秒宽限：斜着走可能短暂擦出边界
+        // 已经走远了：是去点别的东西，马上关，别挡着
+        if [panel.frame, shownIconRect, corridor()].allSatisfy({ distance(m, $0) > 30 }) { hide(); return }
+        // 刚出界一点点给 0.2 秒宽限：斜着走可能短暂擦出边界
         if pendingShow == nil, let t = leftAt {
-            if Date().timeIntervalSince(t) >= 0.35 { hide() }
+            if Date().timeIntervalSince(t) >= 0.2 { hide() }
         } else if leftAt == nil {
             leftAt = Date()
         }
     }
+    /// 点到矩形的距离，在里面是 0
+    private func distance(_ p: NSPoint, _ r: NSRect) -> CGFloat {
+        hypot(max(r.minX - p.x, 0, p.x - r.maxX), max(r.minY - p.y, 0, p.y - r.maxY))
+    }
+
     private var leftAt: Date?
     private var lastMouse = NSPoint.zero
 
@@ -1216,13 +1229,28 @@ final class DockPreview {
     }
 
     /// 在 Dock 图标上右键（或 Control+点击）：Dock 要弹菜单，预览收起来，别挡着菜单
-    func handleDockRightClick() {
+    func handleDockRightClick() { dismissForIconClick() }
+
+    /// 在 Dock 图标上点了一下：收起预览，鼠标离开这个图标之前不再弹
+    func dismissForIconClick() {
         let m = NSEvent.mouseLocation
         guard let app = hoveredApp, hoveredRect.insetBy(dx: -2, dy: -2).contains(m) else { return }
-        dlog("dock right click \(app.localizedName ?? "")")
+        dlog("dock icon click \(app.localizedName ?? "")")
         suppressedApp = app
         suppressedRect = hoveredRect
         hide()
+        // Dock 不一定通知鼠标离开了图标，自己盯着：离开后恢复，下次停上来照常弹
+        suppressTimer?.invalidate()
+        suppressTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+            MainActor.assumeIsolated { DockPreview.shared.checkSuppressed() }
+        }
+    }
+
+    private func checkSuppressed() {
+        if suppressedApp != nil && distance(NSEvent.mouseLocation, suppressedRect) <= 20 { return }
+        suppressedApp = nil
+        suppressTimer?.invalidate()
+        suppressTimer = nil
     }
 
     func consumeMouseUp() -> Bool {
@@ -1511,7 +1539,9 @@ private func handleEvent(_ type: CGEventType, _ event: CGEvent) -> Bool {
         return MainActor.assumeIsolated {
             Switcher.shared.clickOutside()
             if flags.contains(.maskControl) { DockPreview.shared.handleDockRightClick(); return false }
-            return DockPreview.shared.handleDockClick()
+            if DockPreview.shared.handleDockClick() { return true }
+            DockPreview.shared.dismissForIconClick() // 点图标就是要用这个程序了，预览收起来，别挡着它的窗口
+            return false
         }
     case .rightMouseDown:
         MainActor.assumeIsolated { DockPreview.shared.handleDockRightClick() }
